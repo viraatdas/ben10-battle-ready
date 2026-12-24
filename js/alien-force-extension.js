@@ -1,1219 +1,550 @@
-(function (global) {
+// Adds custom aliens to the original Omnitrix.
+//
+// Each custom alien borrows a native form (its "carrier") for physics and
+// health, and swaps that form's animation frames for its own bitmaps. The
+// Director game still runs the whole show: dial, morph, timer, hits, death,
+// depth sorting and phasing are its own code.
+(function () {
     "use strict";
 
-    var CONFIG_URL = "assets/aliens/alien-force.json";
-    var ROTATION_INTERVAL_MS = 340;
-    var NATIVE_FORMS = [
-        { id: "wildmutt", name: "Wildmutt", charId: 1, symbol: "#CHAR_WILDMUTT", color: "#f08b42" },
-        { id: "four-arms", name: "Four Arms", charId: 2, symbol: "#CHAR_FOURARMS", color: "#ff584d" },
-        { id: "heatblast", name: "Heatblast", charId: 3, symbol: "#CHAR_HEATBLAST", color: "#ff9b31" },
-        { id: "xlr8", name: "XLR8", charId: 4, symbol: "#CHAR_XLR8", color: "#56c7ff" },
-        { id: "ghostfreak", name: "Ghostfreak", charId: 5, symbol: "#CHAR_GHOSTFREAK", color: "#cfcfff" },
-        { id: "ripjaws", name: "Ripjaws", charId: 6, symbol: "#CHAR_RIPJAW", color: "#5ecbff" },
-        { id: "stinkfly", name: "Stinkfly", charId: 7, symbol: "#CHAR_STINKFLY", color: "#9fff47" },
-        { id: "gray-matter", name: "Gray Matter", charId: 8, symbol: "#CHAR_GRAYMATTER", color: "#b8f7ff" },
-        { id: "diamondhead", name: "Diamondhead", charId: 9, symbol: "#CHAR_DIAMONDHEAD", color: "#7fffea" },
-        { id: "upgrade", name: "Upgrade", charId: 10, symbol: "#CHAR_UPGRADE", color: "#7fff4f" }
-    ];
-    var SNAPSHOT_EXPRESSION = [
-        'string(game.player.visSprite.locH)',
-        'string(game.player.visSprite.locV)',
-        'string(game.player.visSprite.flipH)',
-        'string(game.player.visSprite.blend)',
-        'string(game.player.getCharID())',
-        'string(game.player.getActionID())',
-        'string(game.gameFrame)',
-        'string(game.player.getPosX())',
-        'string(game.player.getPosY())'
-    ].join(' & "|" & ');
+    const GAMEPLAY_FRAME = 285;
+    const TITLE_FRAME = 35;
+    const DIAL_STEP_FRAMES = 15; // the original dial's pace: two forms a second
+    const FRAMES_PER_SECOND = 30;
+    const IDLE_TICKS = 5;
+    const WALK_TICKS = 2;
 
-    var state = {
-        definitions: [],
-        roster: [],
-        selectedIndex: 0,
-        selectorOpen: false,
-        activeAlien: null,
-        activeNativeForm: null,
-        pendingAlien: null,
-        renderer: null,
-        rendererHost: null,
-        ui: null,
-        ready: false,
-        stopped: false,
-        transitioning: false,
-        generation: 0,
-        pollInFlight: false,
-        missedSnapshots: 0,
-        lastPose: null,
-        lastCharId: null,
-        lastGameFrame: 0,
-        lastNativeHideAt: 0,
-        lastWatchActivateAt: 0,
-        nativeWatchOpen: false,
-        attackUntil: 0,
-        attackCooldownUntil: 0,
-        thaws: [],
-        combatSerial: 0,
-        swallowXUntilKeyUp: false,
-        rotationTimer: null,
-        timers: []
+    // Same order as the game's g.CHAR_ORDER; dial slots are 1-based.
+    const NATIVE_FORMS = [
+        "#CHAR_WILDMUTT", "#CHAR_FOURARMS", "#CHAR_HEATBLAST", "#CHAR_XLR8", "#CHAR_GHOSTFREAK",
+        "#CHAR_RIPJAW", "#CHAR_STINKFLY", "#CHAR_GRAYMATTER", "#CHAR_DIAMONDHEAD", "#CHAR_UPGRADE"
+    ];
+
+    // Every animation property the game's action classes use.
+    const ANIMATIONS = [
+        "animation", "rightAnimation", "leftAnimation",
+        "rightIllegalAnimation", "leftIllegalAnimation",
+        "rightAirborneAnimation", "leftAirborneAnimation",
+        "standingAnimation", "flyingAnimation"
+    ];
+
+    // Dial bitmap lists on the HUD object, and the custom art for each.
+    const DIAL_LISTS = {
+        CHAR_NAME_MEMBERS: "plate",
+        BG_LG_GREY_MEMBERS: "large",
+        BG_SM_GREY_MEMBERS: "grey",
+        BG_GREEN_MEMBERS: "green",
+        BG_RED_MEMBERS: "red"
     };
 
-    var evalTail = Promise.resolve();
-    var audioContext = null;
+    const DIAL = "game.HUD.omnitrix";
+    const SNAPSHOT = Object.entries({
+        state: "game.gameState",
+        popup: "objectp(game.popup)",
+        level: "g.levelID",
+        frame: "game.gameFrame",
+        form: "game.playerID",
+        action: "game.player.getActionID()",
+        busy: "game.player.isBusy()",
+        dir: "game.player.getDir()",
+        x: "game.player.visSprite.locH",
+        y: "game.player.visSprite.locV",
+        dialState: DIAL + ".state",
+        dialSlot: DIAL + ".selection"
+    });
+    const SNAPSHOT_EXPRESSION = SNAPSHOT.map(([, lingo]) => `string(${lingo})`).join(' & "|" & ');
 
-    function delay(ms) {
-        return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    let roster = [];
+    let effects = null;
+    let now = null;       // latest snapshot, null outside gameplay
+    let dial = null;      // { index, nextAt } while X is held
+    let active = null;    // custom alien in play
+    let leaving = false;  // active alien is playing its revert animation
+    let attack = null;    // { endsAt } while the attack pose shows
+    let attackReadyAt = 0;
+    let frozen = [];      // [{ ref, until }]
+    let frozenCount = 0;
+
+    // --- Lingo bridge ------------------------------------------------------
+
+    let queue = Promise.resolve();
+
+    // Runs one Lingo expression or assignment. Calls are serialised because
+    // the VM is not re-entrant.
+    function evalLingo(expression) {
+        const result = queue.then(async () => {
+            const reply = JSON.parse(await window.__vm.mcp_eval_lingo(expression));
+            if (!reply.success) throw new Error(`Lingo failed: ${expression}: ${reply.error}`);
+            return reply.result_type === "string" ? JSON.parse(reply.result_value) : reply.result_value;
+        });
+        queue = result.catch(() => {});
+        return result;
+    }
+    window.__ben10EvalLingo = evalLingo;
+
+    async function run(...expressions) {
+        for (const expression of expressions) await evalLingo(expression);
     }
 
-    function vmReady() {
-        return global.__vm && typeof global.__vm.mcp_eval_lingo === "function";
-    }
-
-    function nativePopupOpen() {
-        var vm = global.__vm;
-        if (!vm || typeof vm.get_popup_char_id !== "function") return false;
-        try { return Number(vm.get_popup_char_id()) > 0; } catch (_) { return false; }
+    // "(member 16 of castLib 9)" -> "member(16, 9)"
+    function memberRefs(text) {
+        return Array.from(text.matchAll(/\(member (-?\d+) of castLib (-?\d+)\)/g),
+            ([, member, lib]) => `member(${member}, ${lib})`);
     }
 
     function directorFrame() {
-        var vm = global.__vm;
-        if (!vm || typeof vm.mcp_get_context !== "function") return null;
-        try {
-            var frame = Number(JSON.parse(vm.mcp_get_context()).current_frame);
-            return Number.isFinite(frame) ? frame : null;
-        } catch (_) {
-            return null;
-        }
+        return window.__vm ? JSON.parse(window.__vm.mcp_get_context()).current_frame : 0;
     }
 
-    function directorGameplayOpen() {
-        return directorFrame() === 285;
+    function playSound(name) {
+        return evalLingo(`audioMgr.playSound(assets.AUDIO.${name}, 80, #EVENT_PRIORITY_LOW)`);
     }
 
-    function canUseExpansion() {
-        return state.ready && Boolean(state.lastPose) && !state.stopped &&
-            !state.transitioning && !state.pendingAlien &&
-            directorGameplayOpen() && !nativePopupOpen();
-    }
+    // --- Artwork -----------------------------------------------------------
 
-    function parseMcpResult(text) {
-        if (typeof text !== "string") return null;
-        try {
-            var result = JSON.parse(text);
-            if (!result || result.success !== true) return null;
-            var value = result.result_value;
-            if (result.result_type === "string" && typeof value === "string") {
-                try { value = JSON.parse(value); } catch (_) {}
-            }
-            return value;
-        } catch (_) {
-            return null;
-        }
-    }
+    async function importBitmap(sheet, rect, regX, regY) {
+        const canvas = document.createElement("canvas");
+        canvas.width = rect.width;
+        canvas.height = rect.height;
+        const context = canvas.getContext("2d");
+        // White is the transparent colour of the ink the game draws sprites with.
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, rect.width, rect.height);
+        context.drawImage(sheet, -rect.x, -rect.y);
 
-    function evalLingo(expression) {
-        var task = evalTail.then(async function () {
-            if (!vmReady()) return null;
-            try {
-                var result = await global.__vm.mcp_eval_lingo(expression);
-                return parseMcpResult(result);
-            } catch (_) {
-                return null;
-            }
-        });
-        evalTail = task.catch(function () {});
-        return task;
-    }
-
-    // Exposed so other small compatibility repairs can share a serialized,
-    // non-reentrant path into the single WASM VM.
-    global.__ben10EvalLingo = evalLingo;
-
-    function setTimer(callback, ms) {
-        var id = setTimeout(function () {
-            state.timers = state.timers.filter(function (timer) { return timer !== id; });
-            callback();
-        }, ms);
-        state.timers.push(id);
-        return id;
-    }
-
-    function clearTimers() {
-        state.timers.forEach(clearTimeout);
-        state.timers.length = 0;
-    }
-
-    function normalizeToken(value) {
-        return String(value == null ? "" : value).toUpperCase().replace(/[^A-Z0-9]/g, "");
-    }
-
-    function nativeFormMatches(actual, form) {
-        if (!form || actual == null) return false;
-        var normalized = normalizeToken(actual);
-        if (!normalized) return false;
-        var symbol = normalizeToken(form.symbol);
-        var id = String(form.charId);
-        return normalized === id || normalized.indexOf(symbol) !== -1 ||
-            symbol.indexOf(normalized) !== -1;
-    }
-
-    function nativeFormForChar(actual) {
-        for (var index = 0; index < NATIVE_FORMS.length; index += 1) {
-            if (nativeFormMatches(actual, NATIVE_FORMS[index])) {
-                return NATIVE_FORMS[index];
-            }
-        }
-        return null;
-    }
-
-    function buildRoster(definitions) {
-        var roster = [];
-
-        // Every custom form slots in right after its native carrier.
-        NATIVE_FORMS.forEach(function (form) {
-            roster.push(Object.assign({ custom: false }, form));
-            definitions.forEach(function (definition) {
-                if (Number(definition.carrierId) === form.charId) {
-                    roster.push(Object.assign({ custom: true }, definition));
-                }
-            });
-        });
-
-        return roster.length ? roster : definitions.map(function (definition) {
-            return Object.assign({ custom: true }, definition);
-        });
-    }
-
-    function carrierMatches(actual, definition) {
-        if (!definition || actual == null) return false;
-        var normalized = normalizeToken(actual);
-        var carrier = normalizeToken(definition.carrier);
-        var carrierId = String(definition.carrierId || "");
-        if (!normalized || !carrier) return false;
-        return normalized === carrierId ||
-            normalized.indexOf(carrier) !== -1 ||
-            carrier.indexOf(normalized) !== -1;
-    }
-
-    function isBen(actual) {
-        if (actual == null) return false;
-        var normalized = normalizeToken(actual);
-        return normalized === "CHARBEN" || normalized === "BEN" || normalized === "1";
-    }
-
-    function readCharId() {
-        return evalLingo("string(game.player.getCharID())");
-    }
-
-    async function setNativeSpriteVisible(visible, confirm) {
-        var expected = visible ? 1 : 0;
-        await evalLingo("game.player.visSprite.visible = " + expected);
-        if (confirm === false) return true;
-        var actual = Number(await evalLingo("game.player.visSprite.visible"));
-        return Number.isFinite(actual) && actual === expected;
-    }
-
-    function triggerNativeWatchActivation() {
-        var now = Date.now();
-        if (now - state.lastWatchActivateAt < 220) return false;
-        state.lastWatchActivateAt = now;
-
-        var vm = global.__vm;
-        if (!vm || typeof vm.force_omnitrix_activate !== "function") return false;
-        try {
-            vm.force_omnitrix_activate();
-            state.nativeWatchOpen = true;
-            return true;
-        } catch (_) {
-            return false;
-        }
-    }
-
-    // Delays for the game's staged transform animation: arm raise, crouch,
-    // green flash, then the target reveal. Mirrors the timings DirPlayer's
-    // own keyboard handler uses for the native X flow.
-    var MORPH_STEP_DELAYS = [350, 550, 750, 950, 1150, 1400];
-
-    function commitNativeWatch(nativeId) {
-        state.nativeWatchOpen = false;
-        var vm = global.__vm;
-        if (!vm || typeof vm.force_omnitrix_deactivate !== "function") return false;
-        try {
-            vm.force_omnitrix_deactivate(nativeId);
-            return true;
-        } catch (_) {
-            return false;
-        }
-    }
-
-    function cancelNativeWatch() {
-        if (!state.nativeWatchOpen) return;
-        state.nativeWatchOpen = false;
-        // Ends the rotation without transforming. force_omnitrix_deactivate
-        // is not reliable for a no-selection cancel, so drive the same Lingo
-        // it wraps directly. Leaving the watch activated would keep the
-        // fullscreen green rotation overlay running forever.
-        evalLingo("game.HUD.omnitrix.setSelection(0)");
-        evalLingo("game.HUD.omnitrix.deactivate()");
-        evalLingo("game.transformKey = 0");
-    }
-
-    function scheduleMorphSteps(nativeId, stepCount, generation) {
-        var vm = global.__vm;
-        if (!vm || typeof vm.force_omnitrix_morph !== "function") return;
-        MORPH_STEP_DELAYS.slice(0, stepCount).forEach(function (delayMs, index) {
-            setTimer(function () {
-                if (state.stopped || generation !== state.generation) return;
-                try { vm.force_omnitrix_morph(nativeId, index + 1); } catch (_) {}
-            }, delayMs);
-        });
-    }
-
-    // Ends the rotation flash, plays stepCount stages of the native morph
-    // animation on Ben, then issues the authoritative character swap at the
-    // green-flash peak. The animation stages are cosmetic; only
-    // game.transformPlayerToID changes the logical character.
-    async function runNativeMorph(nativeId, symbol, stepCount, generation) {
-        await evalLingo("game.HUD.omnitrix.setSelection(" + nativeId + ")");
-        if (generation !== state.generation || state.stopped) return false;
-        commitNativeWatch(nativeId);
-        scheduleMorphSteps(nativeId, stepCount, generation);
-        await delay(950);
-        if (generation !== state.generation || state.stopped) return false;
-        await evalLingo("game.transformPlayerToID = " + symbol);
-        return generation === state.generation && !state.stopped;
-    }
-
-    async function retryNativeRestore(generation) {
-        if (state.stopped || generation !== state.generation) return;
-        var restored = await setNativeSpriteVisible(true);
-        if (state.stopped || generation !== state.generation) return;
-        if (!restored) {
-            setTimer(function () { retryNativeRestore(generation); }, 200);
-            return;
-        }
-        if (state.renderer) state.renderer.clear();
-        state.transitioning = false;
-        updateUi();
-    }
-
-    async function waitForCarrier(definition, generation, timeoutMs) {
-        var deadline = Date.now() + timeoutMs;
-        while (!state.stopped && generation === state.generation && Date.now() < deadline) {
-            var current = await readCharId();
-            if (carrierMatches(current, definition)) return true;
-            await delay(90);
-        }
-        return false;
-    }
-
-    async function waitForNativeForm(form, generation, timeoutMs) {
-        var deadline = Date.now() + timeoutMs;
-        while (!state.stopped && generation === state.generation && Date.now() < deadline) {
-            var current = await readCharId();
-            if (nativeFormMatches(current, form)) return true;
-            await delay(90);
-        }
-        return false;
-    }
-
-    async function fallbackMorph(definition, generation) {
-        await evalLingo("game.transformPlayerToID = " + definition.carrier);
-        return waitForCarrier(definition, generation, 900);
-    }
-
-    async function transformTo(definition) {
-        var ownWatchPopup = state.nativeWatchOpen;
-        if (!definition || !state.ready || !state.lastPose ||
-                state.transitioning || state.pendingAlien || state.stopped ||
-                !directorGameplayOpen() || (!ownWatchPopup && nativePopupOpen())) {
-            if (ownWatchPopup) cancelNativeWatch();
-            return false;
-        }
-
-        ensureRenderer();
-        var rendererReady = Boolean(
-            state.renderer &&
-            typeof state.renderer.readyFor === "function" &&
-            await state.renderer.readyFor(definition.id)
+        const [ref] = memberRefs(await evalLingo("string(new(#bitmap, castLib(1)))"));
+        await run(
+            `importFileInto(${ref}, "${canvas.toDataURL()}")`,
+            `${ref}.regPoint = point(${regX}, ${regY})`
         );
-        if (state.stopped || state.transitioning || state.pendingAlien) {
-            cancelNativeWatch();
-            return false;
-        }
-        if (!rendererReady) {
-            // The replacement sheet is unavailable; transform into the native
-            // carrier instead, with the full animation, so the Omnitrix
-            // always works.
-            var carrierForm = NATIVE_FORMS.find(function (form) {
-                return form.charId === Number(definition.carrierId);
-            });
-            showToast("SPRITE UNAVAILABLE", "#ffdf66");
-            if (carrierForm) return transformNative(carrierForm);
-            cancelNativeWatch();
-            return false;
-        }
-
-        var shouldThaw = Boolean(state.activeAlien || state.thaws.length);
-        var generation = ++state.generation;
-        state.transitioning = true;
-        state.pendingAlien = definition;
-        state.activeAlien = null;
-        state.activeNativeForm = null;
-        state.attackUntil = 0;
-        state.attackCooldownUntil = 0;
-        closeSelector(true);
-        updateUi();
-        playTransformSound();
-
-        if (shouldThaw) await thawEnemies();
-        if (generation !== state.generation || state.stopped) return;
-        // Ben stays visible so his native crouch/flash transform animation
-        // plays. Only Ben-side morph stages run (3): the carrier reveal
-        // stages are skipped so Big Chill never visibly becomes Ghostfreak,
-        // nor Humungousaur Four Arms, nor Echo Echo Gray Matter.
-        await setNativeSpriteVisible(true);
-        if (generation !== state.generation || state.stopped) return;
-        if (state.renderer) state.renderer.clear();
-
-        await evalLingo("game.HUD.omnitrix.setSelection(" + Number(definition.carrierId) + ")");
-        if (generation !== state.generation || state.stopped) return;
-        commitNativeWatch(Number(definition.carrierId));
-        scheduleMorphSteps(Number(definition.carrierId), 3, generation);
-        await delay(950);
-        if (generation !== state.generation || state.stopped) return;
-
-        // Swap in the replacement sprite at the flash peak and run the
-        // Director morph behind it. Physics, damage, camera and mission
-        // state stay native.
-        if (state.renderer && state.lastPose) {
-            state.renderer.updatePose({
-                x: state.lastPose.x,
-                y: state.lastPose.y,
-                flipH: state.lastPose.flipH,
-                blend: state.lastPose.blend,
-                moving: false,
-                attacking: false,
-                alienId: definition.id,
-                phase: state.lastPose.blend < 0.85 ? 1 : 0
-            });
-            state.renderer.playEffect("transform", state.lastPose, state.lastPose.flipH ? -1 : 1);
-        }
-        await setNativeSpriteVisible(false, false);
-        state.lastNativeHideAt = Date.now();
-        if (generation !== state.generation || state.stopped) return;
-
-        await evalLingo("game.transformPlayerToID = " + definition.carrier);
-        if (generation !== state.generation || state.stopped) return;
-        var transformed = await waitForCarrier(definition, generation, 1700);
-        if (!transformed) transformed = await fallbackMorph(definition, generation);
-
-        if (generation !== state.generation || state.stopped) return;
-        if (!transformed || !directorGameplayOpen()) {
-            state.pendingAlien = null;
-            state.transitioning = false;
-            if (state.renderer) state.renderer.clear();
-            await setNativeSpriteVisible(true);
-            if (generation !== state.generation || state.stopped) return;
-            showToast("TRANSFORMATION UNAVAILABLE", "#ff765f");
-            updateUi();
-            return false;
-        }
-
-        state.activeAlien = definition;
-        state.pendingAlien = null;
-        state.transitioning = false;
-        state.missedSnapshots = 0;
-        updateUi();
-        return true;
+        return ref;
     }
 
-    async function enemyCount() {
-        var count = Number(await evalLingo("count(game.getEnemies())"));
-        return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    // The game's own dial with the custom figure painted into its window.
+    async function composeDial(nativeDial, sheet, rect) {
+        const figure = await importBitmap(sheet, rect, 0, 0);
+        const [ref] = memberRefs(await evalLingo("string(new(#bitmap, castLib(1)))"));
+        await run(
+            `afDial = image(${nativeDial}.width, ${nativeDial}.height, 32)`,
+            `afDial.copyPixels(${nativeDial}.image, afDial.rect, afDial.rect)`,
+            `afDial.copyPixels(${figure}.image, afDial.rect, afDial.rect, [#ink: 36])`,
+            `${ref}.image = afDial`,
+            `${ref}.regPoint = ${nativeDial}.regPoint`
+        );
+        return ref;
     }
 
-    function enemyAt(index) {
-        return "game.getEnemies()[" + index + "]";
-    }
+    async function loadAlien(definition) {
+        const sheet = new Image();
+        sheet.src = definition.sprite;
+        await sheet.decode();
 
-    async function thawTargets(targets) {
-        for (var index = 0; index < targets.length; index += 1) {
-            var reference = targets[index].reference;
-            await evalLingo(reference + ".setFrozen(0)");
-            await evalLingo(reference + " = VOID");
-        }
-    }
-
-    async function thawEnemies() {
-        // Only release targets frozen by this extension. Thawing the full
-        // native enemy list would incorrectly cancel freezes from game logic.
-        var targets = state.thaws.splice(0, state.thaws.length);
-        await thawTargets(targets);
-    }
-
-    async function deactivateCustomForm(reason) {
-        if (!state.activeAlien && !state.pendingAlien) return;
-
-        var generation = ++state.generation;
-        state.transitioning = true;
-        state.activeAlien = null;
-        state.activeNativeForm = null;
-        state.pendingAlien = null;
-        state.attackUntil = 0;
-        state.attackCooldownUntil = 0;
-        closeSelector();
-        var restored = await setNativeSpriteVisible(true);
-        if (restored && state.renderer) state.renderer.clear();
-        await thawEnemies();
-        if (reason) showToast(reason, "#aaff86");
-        if (generation === state.generation && !state.stopped) {
-            if (restored) {
-                state.transitioning = false;
-            } else {
-                setTimer(function () { retryNativeRestore(generation); }, 200);
+        const bySource = new Map();
+        const pose = async (rect) => {
+            const key = `${rect.x},${rect.y},${rect.width},${rect.height}`;
+            if (!bySource.has(key)) {
+                bySource.set(key, await importBitmap(
+                    sheet, rect, Math.round(rect.width / 2), rect.height + definition.hover
+                ));
             }
+            return bySource.get(key);
+        };
+
+        const frames = {};
+        for (const [name, rects] of Object.entries(definition.frames)) {
+            frames[name] = [];
+            for (const rect of rects) frames[name].push(await pose(rect));
         }
-        updateUi();
-        return generation;
+
+        const { hud } = definition;
+        const carrierArt = definition.carrier.slice(1).replace("CHAR_", "").toLowerCase()
+            .replace("graymatter", "greymatter"); // the HUD cast spells it differently
+        const art = {
+            plate: await importBitmap(sheet, hud.plate, Math.round(hud.plate.width / 2), 5),
+            large: await composeDial(`member("omn_large_${carrierArt}")`, sheet, hud.large),
+            grey: await composeDial(`member("omn_small_${carrierArt}")`, sheet, hud.grey),
+            green: await composeDial(`member("omn_green_${carrierArt}")`, sheet, hud.green),
+            red: await composeDial(`member("omn_red_${carrierArt}")`, sheet, hud.red)
+        };
+        return { ...definition, frames, art, slot: NATIVE_FORMS.indexOf(definition.carrier) + 1 };
+    }
+
+    // --- Swapping frames ---------------------------------------------------
+
+    const frameNames = new Map();
+
+    async function frameName(ref) {
+        if (!frameNames.has(ref)) frameNames.set(ref, await evalLingo(`string(${ref}.name)`));
+        return frameNames.get(ref);
+    }
+
+    // Keeps the native timeline and Ben's own frames; replaces the carrier's.
+    async function customFrame(ref, alien) {
+        const name = await frameName(ref);
+        // Unnamed frames are already ours: some lists are shared by two properties.
+        if (name === "" || name.startsWith("ben_")) return ref;
+        if (name.endsWith("_untransform_green")) return alien.frames.hitFlash[0];
+        if (name.endsWith("_transform_green")) return alien.frames.victoryFlash[0];
+        return name.endsWith("_hit") ? alien.frames.hit[0] : alien.frames.victory[0];
+    }
+
+    function hold(refs, ticks) {
+        return refs.flatMap((ref) => Array(ticks).fill(ref));
+    }
+
+    async function eachAnimation(action, change) {
+        for (const name of ANIMATIONS) {
+            const animation = `game.player.actions[${action}].${name}`;
+            if (await evalLingo(`string(objectp(${animation}))`) === "1") await change(animation);
+        }
+    }
+
+    function loopFrames(action, refs) {
+        return eachAnimation(action, (animation) => run(
+            `${animation}.animList = [${refs.join(", ")}]`,
+            `${animation}.setRepeat(1)`,
+            `${animation}.reset()`
+        ));
+    }
+
+    function retouchFrames(action, alien) {
+        return eachAnimation(action, async (animation) => {
+            const refs = memberRefs(await evalLingo(`string(${animation}.animList)`));
+            const swapped = [];
+            for (const ref of refs) swapped.push(await customFrame(ref, alien));
+            await run(`${animation}.animList = [${swapped.join(", ")}]`);
+        });
+    }
+
+    async function showWalkCycle(alien) {
+        await loopFrames("#ACTION_READY", hold(alien.frames.idle, IDLE_TICKS));
+        await loopFrames("#ACTION_RUN", hold(alien.frames.walk, WALK_TICKS));
+    }
+
+    async function dressDial(slot, art) {
+        for (const [list, key] of Object.entries(DIAL_LISTS)) {
+            await run(`${DIAL}.${list}[${slot}] = ${art[key]}`);
+        }
+    }
+
+    async function nativeDialArt(slot) {
+        const art = {};
+        for (const [list, key] of Object.entries(DIAL_LISTS)) {
+            [art[key]] = memberRefs(await evalLingo(`string(${DIAL}.${list}[${slot}])`));
+        }
+        return art;
+    }
+
+    // --- Transforming ------------------------------------------------------
+
+    // The game's own transform step, run between two of its frames so the new
+    // form can be dressed before it is ever drawn.
+    function transformPlayer(symbol) {
+        return run(`game.transformPlayerToID = ${symbol}`, "game.transformPlayer()");
+    }
+
+    async function becomeCustom(alien) {
+        await transformPlayer(alien.carrier);
+        await showWalkCycle(alien);
+        for (const action of ["#ACTION_TRANSFORM", "#ACTION_HIT", "#ACTION_VICTORY", "#ACTION_DEAD"]) {
+            await retouchFrames(action, alien);
+        }
+        active = alien;
+        leaving = false;
+        attack = null;
+        attackReadyAt = 0;
+    }
+
+    async function dressRevert() {
+        leaving = true;
+        attack = null;
+        await retouchFrames(active.carrier.replace("#CHAR_", "#ACTION_TRANSFORM_FROM_"), active);
     }
 
     async function revertToBen() {
-        if (!state.activeAlien && !state.pendingAlien && !state.activeNativeForm) return;
-
-        var generation;
-        if (state.activeAlien || state.pendingAlien) {
-            generation = await deactivateCustomForm("");
-        } else {
-            generation = ++state.generation;
-            state.transitioning = true;
-            state.activeNativeForm = null;
-            state.attackUntil = 0;
-            state.attackCooldownUntil = 0;
-            closeSelector();
-            await setNativeSpriteVisible(true);
-            if (state.renderer) state.renderer.clear();
-        }
-
-        if (generation === state.generation && !state.stopped) {
-            await evalLingo("game.transformPlayerToID = #CHAR_BEN");
-            state.activeNativeForm = null;
-            state.transitioning = false;
-            updateUi();
-        }
+        // Left running, the alien timer would run low on Ben and crash the dial.
+        await run("game.transformAt = 0", "game.transformDuration = 0");
+        await transformPlayer("#CHAR_BEN");
+        now = await readSnapshot();
+        // Over a pit the game kills the player instead of making Ben.
+        if (active && now.form === "CHAR_BEN") await dressRevert();
     }
 
-    async function transformNative(form) {
-        var ownWatchPopup = state.nativeWatchOpen;
-        if (!form || !state.ready || !state.lastPose ||
-                state.transitioning || state.pendingAlien || state.stopped ||
-                !directorGameplayOpen() || (!ownWatchPopup && nativePopupOpen())) {
-            if (ownWatchPopup) cancelNativeWatch();
-            return false;
-        }
-
-        var generation = ++state.generation;
-        state.transitioning = true;
-        state.activeAlien = null;
-        state.activeNativeForm = null;
-        state.pendingAlien = null;
-        state.attackUntil = 0;
-        state.attackCooldownUntil = 0;
-        closeSelector(true);
-        updateUi();
-        playTransformSound();
-
-        await thawEnemies();
-        if (generation !== state.generation || state.stopped) return false;
-        await setNativeSpriteVisible(true);
-        if (generation !== state.generation || state.stopped) return false;
-        if (state.renderer) state.renderer.clear();
-
-        var issued = await runNativeMorph(form.charId, form.symbol, 6, generation);
-        if (!issued) return false;
-        var transformed = await waitForNativeForm(form, generation, 1700);
-        if (generation !== state.generation || state.stopped) return false;
-
-        if (!transformed) {
-            state.transitioning = false;
-            showToast("TRANSFORMATION UNAVAILABLE", "#ff765f");
-            updateUi();
-            return false;
-        }
-
-        state.transitioning = false;
-        state.activeNativeForm = form;
-        updateUi();
-        return transformed;
+    function forgetCustom() {
+        active = null;
+        leaving = false;
+        attack = null;
     }
 
-    function transformRosterForm(form) {
-        if (!form) return Promise.resolve(false);
-        return form.custom ? transformTo(form) : transformNative(form);
+    // --- The dial ----------------------------------------------------------
+
+    // Same three steps as the game's X handler, which the emulator never reaches.
+    async function holdDial() {
+        dial = { index: 0, nextAt: null };
+        await run(
+            "game.player.setAction(#ACTION_TRANSFORM, VOID)",
+            `${DIAL}.Activate()`,
+            "game.transformKey = 1"
+        );
     }
 
-    async function readCombatTarget(target) {
-        var expression = [
-            "string(" + target + ".getPosX())",
-            "string(" + target + ".getPosY())",
-            "string(" + target + ".isAttackable())",
-            "string(game.scene.lineOfSight(game.player.getPos(), " + target + ".getPos()))",
-            "string(game.player.getPosX())",
-            "string(game.player.getPosY())",
-            "string(game.player.getDir())"
-        ].join(' & "|" & ');
-        var value = await evalLingo(expression);
-        if (typeof value !== "string") return null;
-
-        var parts = value.split("|").map(Number);
-        if (parts.length !== 7 || !parts.every(Number.isFinite)) return null;
-        return {
-            x: parts[0],
-            y: parts[1],
-            attackable: parts[2] !== 0,
-            lineOfSight: parts[3] !== 0,
-            playerX: parts[4],
-            playerY: parts[5],
-            direction: Math.sign(parts[6]) || 1
-        };
+    async function showOnDial(step) {
+        const previous = roster[dial.index];
+        dial.index = (dial.index + step + roster.length) % roster.length;
+        dial.nextAt = now.frame + DIAL_STEP_FRAMES;
+        const { slot, art } = roster[dial.index];
+        if (previous.slot !== slot) await dressDial(previous.slot, previous.nativeArt);
+        await dressDial(slot, art);
+        await run(
+            `${DIAL}.selection = ${slot}`,
+            `${DIAL}.charName.setMember(${DIAL}.CHAR_NAME_MEMBERS[${slot}])`,
+            `${DIAL}.charSelectLight.setMember(${DIAL}.CHAR_SELECT_LIGHT_MEMBERS[${slot}])`,
+            `${DIAL}.bgOverlay.setMember(${DIAL}.BG_LG_GREY_MEMBERS[${slot}])`
+        );
+        await playSound("b10_omin_switch");
     }
 
-    function inForwardWave(target, maxDistance, maxHeight) {
-        if (!target || !target.attackable || !target.lineOfSight) return false;
-        var dx = target.x - target.playerX;
-        var dy = target.y - target.playerY;
-        return Math.sign(dx) === target.direction &&
-            dx * dx <= maxDistance * maxDistance &&
-            Math.abs(dy) <= maxHeight;
-    }
-
-    function inSlamRadius(target, maxDistance, maxHeight) {
-        if (!target || !target.attackable) return false;
-        return Math.abs(target.x - target.playerX) <= maxDistance &&
-            Math.abs(target.y - target.playerY) <= maxHeight;
-    }
-
-    async function applyAttack(definition) {
-        var generation = state.generation;
-        var count = await enemyCount();
-        if (generation !== state.generation || state.stopped) return;
-
-        // Lists in Director are one-based. Iterate backwards because damage
-        // can remove an enemy from game.getEnemies() immediately.
-        for (var index = count; index >= 1; index -= 1) {
-            var reference = "afCombatTarget" + (++state.combatSerial);
-            var pinned = await evalLingo(reference + " = " + enemyAt(index));
-            if (pinned == null) continue;
-            if (generation !== state.generation || state.stopped) {
-                await evalLingo(reference + " = VOID");
-                return;
-            }
-
-            var target = await readCombatTarget(reference);
-            if (generation !== state.generation || state.stopped) {
-                await evalLingo(reference + " = VOID");
-                return;
-            }
-            var isHumungousaur = definition.id === "humungousaur";
-            var isBigChill = definition.id === "big-chill";
-            var isInRange = isHumungousaur
-                ? inSlamRadius(target, 150, 90)
-                : isBigChill
-                ? inForwardWave(target, 250, 50)
-                : inForwardWave(target, 220, 70);
-            if (!isInRange) {
-                await evalLingo(reference + " = VOID");
-                continue;
-            }
-
-            var damageResult = Number(await evalLingo(
-                reference + ".takeDamage(game.player, " +
-                (isHumungousaur ? "35" : isBigChill ? "25" : "20") + ")"
-            ));
-            if (generation !== state.generation || state.stopped) {
-                await evalLingo(reference + " = VOID");
-                return;
-            }
-            if (!Number.isFinite(damageResult) || damageResult === 0) {
-                await evalLingo(reference + " = VOID");
-                continue;
-            }
-
-            if (isHumungousaur) {
-                await evalLingo(
-                    reference + ".moveBy(point(game.player.getDir() * 46.0, -5.0))"
-                );
-                await evalLingo(reference + " = VOID");
-                if (generation !== state.generation || state.stopped) return;
-                continue;
-            }
-
-            if (!isBigChill) {
-                await evalLingo(
-                    reference + ".moveBy(point(game.player.getDir() * 20.0, 0.0))"
-                );
-                if (generation !== state.generation || state.stopped) {
-                    await evalLingo(reference + " = VOID");
-                    return;
-                }
-            }
-            await evalLingo(reference + ".setFrozen(1)");
-            var thaw = { reference: reference, dueFrame: Infinity };
-            state.thaws.push(thaw);
-            if (generation !== state.generation || state.stopped) {
-                var thawIndex = state.thaws.indexOf(thaw);
-                if (thawIndex !== -1) {
-                    state.thaws.splice(thawIndex, 1);
-                    await thawTargets([thaw]);
-                }
-                return;
-            }
-            var frozenAt = Number(await evalLingo("game.gameFrame"));
-            if (!Number.isFinite(frozenAt)) frozenAt = state.lastGameFrame;
-            thaw.dueFrame = frozenAt + (isBigChill ? 45 : 8);
-            if (generation !== state.generation || state.stopped) return;
+    async function turnDial() {
+        // The dial opens for a few frames, then the game lights the first form.
+        if (now.dialState !== "STATE_ROTATE" || now.dialSlot === 0) return;
+        if (dial.nextAt === null) {
+            // From here on this script turns it, so custom forms get their own stop.
+            await run(`${DIAL}.availableCharacters = []`);
+            dial.nextAt = now.frame + DIAL_STEP_FRAMES;
+        } else if (now.frame >= dial.nextAt) {
+            await showOnDial(1);
         }
     }
 
-    async function performAttack() {
-        var definition = state.activeAlien;
-        var now = Date.now();
-        if (!definition || !canUseExpansion() || now < state.attackCooldownUntil) return;
+    async function releaseDial() {
+        const choice = dial.nextAt === null ? null : roster[dial.index];
+        dial = null;
+        await run("game.transformKey = 0", `${DIAL}.deactivate()`);
+        if (!choice) await run("game.player.setAction(#ACTION_READY, VOID)");
+        else if (choice.custom) await becomeCustom(choice);
+        else await transformPlayer(choice.symbol);
+    }
 
-        var attack = definition.attack || {};
-        state.attackUntil = now + Number(attack.durationMs || 500);
-        state.attackCooldownUntil = now + Number(attack.cooldownMs || 800);
+    async function cancelDial() {
+        await dressDial(roster[dial.index].slot, roster[dial.index].nativeArt);
+        dial = null;
+        await run(
+            "game.transformKey = 0",
+            `${DIAL}.selection = 0`,
+            `${DIAL}.deactivate()`,
+            "game.player.setAction(#ACTION_READY, VOID)"
+        );
+    }
 
-        var pose = state.lastPose || { x: 300, y: 250, flipH: false };
-        if (state.renderer) {
-            var effectOrigin = attack.type === "slam" ? pose : { x: pose.x };
-            state.renderer.playEffect(
-                attack.type || definition.id,
-                effectOrigin,
-                pose.flipH ? -1 : 1
-            );
+    // --- Attacking ---------------------------------------------------------
+
+    async function strike(target, { shape, range, height, damage }) {
+        if (shape === "radius") {
+            return evalLingo(`string(game.splashAttackCheck(game.player, ${target}, game.player.pos, ${range}, ${damage}))`);
         }
-        playAttackSound(attack.type);
-
-        await applyAttack(definition);
+        const inSight = await evalLingo(`string(game.scene.lineOfSight(game.player.getPos(), ${target}.getPos()))`);
+        if (inSight === "0") return "0";
+        return evalLingo(`string(game.linearAttackCheck(game.player, ${target}, ${range}, ${height * 2}, ${damage}))`);
     }
 
-    function getAudioContext() {
-        if (!audioContext) {
-            audioContext = typeof global.getAudioContext === "function"
-                ? global.getAudioContext()
-                : new (global.AudioContext || global.webkitAudioContext)();
-        }
-        if (audioContext && audioContext.state === "suspended") audioContext.resume();
-        return audioContext;
-    }
+    async function strikeEnemies(blow) {
+        const count = Number(await evalLingo("count(game.getEnemies())"));
+        for (let index = count; index >= 1; index -= 1) {
+            const target = `game.getEnemies()[${index}]`;
+            if (await strike(target, blow) !== "1") continue;
 
-    function playTransformSound() {
-        try {
-            var context = getAudioContext();
-            if (!context) return;
+            const side = blow.shape === "radius"
+                ? Math.sign(await evalLingo(`${target}.getPosX() - game.player.getPosX()`)) || now.dir
+                : now.dir;
+            await run(`${target}.moveBy(${side * blow.push}, ${blow.lift})`);
 
-            var now = context.currentTime;
-            var gain = context.createGain();
-            var low = context.createOscillator();
-            var high = context.createOscillator();
-
-            gain.gain.setValueAtTime(0.0001, now);
-            gain.gain.exponentialRampToValueAtTime(0.075, now + 0.025);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
-
-            low.type = "sawtooth";
-            low.frequency.setValueAtTime(96, now);
-            low.frequency.exponentialRampToValueAtTime(168, now + 0.48);
-
-            high.type = "triangle";
-            high.frequency.setValueAtTime(520, now + 0.04);
-            high.frequency.exponentialRampToValueAtTime(940, now + 0.48);
-
-            low.connect(gain);
-            high.connect(gain);
-            gain.connect(context.destination);
-
-            low.start(now);
-            high.start(now + 0.04);
-            low.stop(now + 0.64);
-            high.stop(now + 0.58);
-        } catch (_) {}
-    }
-
-    function playAttackSound(type) {
-        try {
-            var context = getAudioContext();
-            if (!context) return;
-
-            var now = context.currentTime;
-            var gain = context.createGain();
-            var oscillator = context.createOscillator();
-            gain.gain.setValueAtTime(0.0001, now);
-            gain.gain.exponentialRampToValueAtTime(0.09, now + 0.015);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
-            oscillator.connect(gain);
-            gain.connect(context.destination);
-
-            if (type === "sonic") {
-                oscillator.type = "square";
-                oscillator.frequency.setValueAtTime(180, now);
-                oscillator.frequency.linearRampToValueAtTime(310, now + 0.35);
-            } else if (type === "slam") {
-                oscillator.type = "sine";
-                oscillator.frequency.setValueAtTime(82, now);
-                oscillator.frequency.exponentialRampToValueAtTime(34, now + 0.38);
-            } else {
-                oscillator.type = "triangle";
-                oscillator.frequency.setValueAtTime(340, now);
-                oscillator.frequency.exponentialRampToValueAtTime(110, now + 0.4);
+            // A frozen enemy cannot play its death, so only the living freeze.
+            if (blow.freezeFrames && Number(await evalLingo(`${target}.getHealth()`)) > 0) {
+                const ref = `afFrozen${(frozenCount += 1)}`;
+                await run(`${ref} = ${target}`, `${ref}.setFrozen(1)`);
+                frozen.push({ ref, until: now.frame + blow.freezeFrames });
             }
-            oscillator.start(now);
-            oscillator.stop(now + 0.44);
-        } catch (_) {}
+        }
     }
 
-    function parseSnapshot(value) {
-        if (typeof value !== "string") return null;
-        var parts = value.split("|");
-        if (parts.length < 9) return null;
-        var x = Number(parts[0]);
-        var y = Number(parts[1]);
-        var nativeBlend = Number(parts[3]);
-        var gameFrame = Number(parts[6]);
-        var worldX = Number(parts[7]);
-        var worldY = Number(parts[8]);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-        return {
-            x: x,
-            y: y,
-            flipH: Number(parts[2]) === 1,
-            blend: Number.isFinite(nativeBlend)
-                ? Math.max(0, Math.min(1, nativeBlend / 100))
-                : 1,
-            charId: parts[4],
-            actionId: parts[5],
-            gameFrame: Number.isFinite(gameFrame) ? gameFrame : state.lastGameFrame,
-            worldX: Number.isFinite(worldX) ? worldX : x,
-            worldY: Number.isFinite(worldY) ? worldY : y
-        };
+    async function strikeObjects(blow) {
+        const count = Number(await evalLingo("count(game.getObjects())"));
+        for (let index = count; index >= 1; index -= 1) {
+            const target = `game.getObjects()[${index}]`;
+            if (await evalLingo(`string(${target}.getType())`) === "ACTOR_TYPE_BREAKABLEOBJECT") {
+                await strike(target, blow);
+            }
+        }
     }
 
-    async function pollState() {
-        if (state.stopped) return;
-        ensureRenderer();
+    async function startAttack() {
+        const blow = active.attack;
+        const length = Math.round(blow.durationMs * FRAMES_PER_SECOND / 1000);
+        attack = { endsAt: now.frame + length };
+        attackReadyAt = now.frame + Math.round(blow.cooldownMs * FRAMES_PER_SECOND / 1000);
 
-        if (state.pollInFlight || !vmReady()) {
-            setTimer(pollState, state.activeAlien ? 80 : 500);
+        const poses = active.frames.attack;
+        const swing = Array.from({ length: length + IDLE_TICKS }, (_, tick) =>
+            poses[Math.min(poses.length - 1, Math.floor(tick * poses.length / length))]);
+        await loopFrames("#ACTION_READY", swing);
+        await loopFrames("#ACTION_RUN", swing);
+        effects.play(blow.effect, { x: now.x, y: now.y }, now.dir, active.color);
+        await playSound(blow.sound);
+        await strikeEnemies(blow);
+        await strikeObjects(blow);
+    }
+
+    async function thaw() {
+        const due = frozen.filter(({ until }) => now.frame >= until);
+        frozen = frozen.filter(({ until }) => now.frame < until);
+        for (const { ref } of due) await run(`${ref}.setFrozen(0)`, `${ref} = VOID`);
+    }
+
+    // --- Frame loop --------------------------------------------------------
+
+    async function readSnapshot() {
+        const values = (await evalLingo(SNAPSHOT_EXPRESSION)).split("|");
+        const snapshot = Object.fromEntries(SNAPSHOT.map(([key], index) => [key, values[index]]));
+        for (const key of ["popup", "level", "frame", "busy", "dir", "x", "y", "dialSlot"]) {
+            snapshot[key] = Number(snapshot[key]);
+        }
+        snapshot.playing = snapshot.state === "GAMESTATE_PLAY" && !snapshot.popup;
+        // Missions lock the player to one alien, as in the original.
+        snapshot.canTransform = snapshot.playing && !snapshot.busy &&
+            (snapshot.level === 1 || snapshot.level === 12);
+        return snapshot;
+    }
+
+    // Level loads reach the gameplay frame before the game object exists.
+    function inGameplay() {
+        if (directorFrame() !== GAMEPLAY_FRAME) return false;
+        const { game } = JSON.parse(window.__vm.mcp_get_globals()).globals;
+        return Boolean(game) && game.type_name === "script_instance";
+    }
+
+    async function update() {
+        if (!inGameplay()) {
+            now = null;
+            dial = null;
+            frozen = []; // those enemies went with the level
+            forgetCustom();
             return;
         }
+        now = await readSnapshot();
+        if (dial) await turnDial();
+        if (frozen.length) await thaw();
+        if (!active) return;
 
-        state.pollInFlight = true;
-        var snapshot = parseSnapshot(await evalLingo(SNAPSHOT_EXPRESSION));
-        state.pollInFlight = false;
-
-        if (!snapshot) {
-            state.missedSnapshots++;
-            state.ready = false;
-            var frame = directorFrame();
-            if (state.activeAlien && frame != null && frame !== 285) {
-                await deactivateCustomForm("");
+        if (now.form === "CHAR_BEN") {
+            // The Omnitrix can also time out by itself.
+            if (!leaving) await dressRevert();
+            else if (!now.action.startsWith("ACTION_TRANSFORM_FROM_")) {
+                await dressDial(active.slot, active.nativeArt);
+                forgetCustom();
             }
-            // Keep the last known replacement frame while the VM bridge is
-            // unavailable. Clearing it while the native carrier is hidden
-            // would make a transient outage look like a permanent disappearance.
-        } else {
-            state.missedSnapshots = 0;
-            state.ready = snapshot.x !== 0 || snapshot.y !== 0;
-            state.lastCharId = snapshot.charId;
-            state.lastGameFrame = snapshot.gameFrame;
-
-            var previous = state.lastPose;
-            var moving = Boolean(previous && (
-                Math.abs(snapshot.worldX - previous.worldX) > 0.25 ||
-                Math.abs(snapshot.worldY - previous.worldY) > 0.25
-            ));
-            state.lastPose = {
-                x: snapshot.x,
-                y: snapshot.y,
-                flipH: snapshot.flipH,
-                blend: snapshot.blend,
-                moving: moving,
-                worldX: snapshot.worldX,
-                worldY: snapshot.worldY
-            };
-
-            if (state.activeAlien && !directorGameplayOpen()) {
-                await deactivateCustomForm("");
-            } else if (state.activeAlien && !carrierMatches(snapshot.charId, state.activeAlien)) {
-                await deactivateCustomForm("");
-            } else if (state.activeAlien && state.renderer) {
-                if (Date.now() - state.lastNativeHideAt > 250) {
-                    await setNativeSpriteVisible(false, false);
-                    state.lastNativeHideAt = Date.now();
-                    if (state.stopped) return;
-                    if (!state.activeAlien) {
-                        updateUi();
-                        setTimer(pollState, 500);
-                        return;
-                    }
-                }
-                state.renderer.updatePose({
-                    x: snapshot.x,
-                    y: snapshot.y,
-                    flipH: snapshot.flipH,
-                    blend: snapshot.blend,
-                    moving: moving,
-                    attacking: Date.now() < state.attackUntil,
-                    alienId: state.activeAlien.id,
-                    phase: snapshot.blend < 0.85 ? 1 : 0
-                });
-            } else if (!state.pendingAlien && !state.transitioning) {
-                state.activeNativeForm = isBen(snapshot.charId)
-                    ? null
-                    : nativeFormForChar(snapshot.charId);
-            }
-
-            if (state.thaws.length) {
-                var due = state.thaws.filter(function (target) {
-                    return snapshot.gameFrame >= target.dueFrame;
-                });
-                if (due.length) {
-                    state.thaws = state.thaws.filter(function (target) {
-                        return snapshot.gameFrame < target.dueFrame;
-                    });
-                    await thawTargets(due);
-                }
-            }
-        }
-
-        updateUi();
-        setTimer(pollState, state.activeAlien ? 80 : 500);
-    }
-
-    function ensureRenderer() {
-        var host = global.document && global.document.querySelector("#stage_canvas_container");
-        if (!host) return;
-        if (state.renderer && state.rendererHost === host && host.isConnected) return;
-
-        if (state.renderer) state.renderer.destroy();
-        state.rendererHost = host;
-        state.renderer = typeof global.AlienForceRenderer === "function"
-            ? new global.AlienForceRenderer(host, state.definitions)
-            : null;
-        if (state.renderer && state.activeAlien && state.lastPose) {
-            recoverRendererSwap(
-                state.renderer,
-                state.activeAlien,
-                state.lastPose,
-                state.generation
-            );
+        } else if (attack && now.frame >= attack.endsAt) {
+            attack = null;
+            await showWalkCycle(active);
         }
     }
 
-    async function recoverRendererSwap(renderer, definition, pose, generation) {
-        await setNativeSpriteVisible(true);
-        var ready = await renderer.readyFor(definition.id);
-        if (!ready || state.stopped || generation !== state.generation ||
-                renderer !== state.renderer || state.activeAlien !== definition) return;
-        renderer.updatePose({
-            x: pose.x,
-            y: pose.y,
-            flipH: pose.flipH,
-            blend: pose.blend,
-            moving: false,
-            attacking: false,
-            alienId: definition.id,
-            phase: pose.blend < 0.85 ? 1 : 0
-        });
-        await delay(34);
-        if (state.stopped || generation !== state.generation ||
-                renderer !== state.renderer || state.activeAlien !== definition) return;
-        await setNativeSpriteVisible(false, false);
+    // Input and the frame loop share one queue, so neither sees the other half done.
+    let work = Promise.resolve();
+    function schedule(task) {
+        work = work.then(task).catch((error) => console.error("[Omnitrix]", error));
+        return work;
     }
 
-    function buildUi() {
-        var container = global.document && global.document.querySelector("#game-container");
-        if (!container || state.ui) return;
-
-        var root = global.document.createElement("div");
-        root.className = "alien-force-ui";
-        root.setAttribute("data-alien-force-ui", "true");
-
-        var selector = global.document.createElement("section");
-        selector.id = "alien-force-selector";
-        selector.className = "alien-force-selector";
-        selector.setAttribute("role", "status");
-        selector.setAttribute("aria-labelledby", "alien-force-title");
-        selector.hidden = true;
-
-        var title = global.document.createElement("h2");
-        title.id = "alien-force-title";
-        title.textContent = "OMNITRIX";
-        selector.appendChild(title);
-
-        var rotation = global.document.createElement("div");
-        rotation.className = "alien-force-rotation";
-        var slotElements = [];
-        ["previous", "current", "next"].forEach(function (slotName) {
-            var slot = global.document.createElement("div");
-            slot.className = "alien-force-slot alien-force-slot--" + slotName;
-            slot.setAttribute("aria-hidden", slotName === "current" ? "false" : "true");
-            rotation.appendChild(slot);
-            slotElements.push(slot);
-        });
-        selector.appendChild(rotation);
-
-        var toast = global.document.createElement("div");
-        toast.className = "alien-force-toast";
-        toast.setAttribute("role", "status");
-        toast.setAttribute("aria-live", "polite");
-        toast.hidden = true;
-
-        root.appendChild(selector);
-        root.appendChild(toast);
-        container.appendChild(root);
-
-        state.ui = {
-            root: root,
-            selector: selector,
-            slots: slotElements,
-            toast: toast,
-            toastTimer: null
-        };
-        updateUi();
+    function tick() {
+        schedule(update).then(() => requestAnimationFrame(tick));
     }
 
-    function clearRotationTimer() {
-        if (!state.rotationTimer) return;
-        clearInterval(state.rotationTimer);
-        state.rotationTimer = null;
-    }
+    // --- Input -------------------------------------------------------------
 
-    function advanceSelection(direction) {
-        if (!state.roster.length) return;
-        state.selectedIndex = (
-            state.selectedIndex + direction + state.roster.length
-        ) % state.roster.length;
-        updateUi();
-    }
-
-    function openSelector() {
-        if (!state.ui || !state.roster.length || !canUseExpansion() ||
-                state.activeAlien || state.pendingAlien || state.activeNativeForm ||
-                !isBen(state.lastCharId)) {
-            showToast(
-                nativePopupOpen() ? "CLOSE THE MISSION PROMPT FIRST" : "ENTER A PLAYABLE AREA FIRST",
-                "#ffdf66"
-            );
-            return;
-        }
-        state.selectorOpen = true;
-        triggerNativeWatchActivation();
-        clearRotationTimer();
-        state.rotationTimer = setInterval(function () {
-            advanceSelection(1);
-        }, ROTATION_INTERVAL_MS);
-        updateUi();
-    }
-
-    function focusStage() {
-        var container = global.document && global.document.querySelector("#game-container");
-        if (!container) return;
-        var stage = container.querySelector('[tabindex="0"]');
-        if (stage && typeof stage.focus === "function") {
-            try { stage.focus({ preventScroll: true }); } catch (_) { stage.focus(); }
-        }
-    }
-
-    function closeSelector(keepNativeWatch) {
-        state.selectorOpen = false;
-        if (!keepNativeWatch) cancelNativeWatch();
-        clearRotationTimer();
-        updateUi();
-        focusStage();
-    }
-
-    function toggleSelector() {
-        if (state.selectorOpen) closeSelector();
-        else openSelector();
-    }
-
-    function commitSelection() {
-        if (!state.selectorOpen) return;
-        var selected = state.roster[state.selectedIndex];
-        closeSelector(true);
-        transformRosterForm(selected);
-    }
-
-    function updateUi() {
-        if (!state.ui) return;
-        var open = state.selectorOpen && state.roster.length > 0;
-        state.ui.selector.hidden = !open;
-        if (!state.ui.slots || !state.roster.length) return;
-
-        var length = state.roster.length;
-        var previous = state.roster[(state.selectedIndex - 1 + length) % length];
-        var current = state.roster[state.selectedIndex % length];
-        var next = state.roster[(state.selectedIndex + 1) % length];
-        [previous, current, next].forEach(function (form, index) {
-            var slot = state.ui.slots[index];
-            slot.textContent = form ? form.name.toUpperCase() : "";
-            slot.style.setProperty("--alien-color", form && form.color ? form.color : "#7fff61");
-        });
-    }
-
-    function showToast(message, color) {
-        if (!state.ui || !message) return;
-        var toast = state.ui.toast;
-        toast.textContent = message;
-        toast.style.setProperty("--alien-color", color || "#8cff72");
-        toast.hidden = false;
-        if (state.ui.toastTimer) clearTimeout(state.ui.toastTimer);
-        state.ui.toastTimer = setTimeout(function () {
-            toast.hidden = true;
-            state.ui.toastTimer = null;
-        }, 1500);
-    }
-
-    function consumeEvent(event) {
+    function consume(event) {
         event.preventDefault();
-        event.stopPropagation();
-        if (typeof event.stopImmediatePropagation === "function") {
-            event.stopImmediatePropagation();
-        }
+        event.stopImmediatePropagation();
     }
 
     function onKeyDown(event) {
         if (event.code === "KeyX") {
-            consumeEvent(event);
-            state.swallowXUntilKeyUp = true;
+            // Always kept from the player bundle, whose own X handling would
+            // play a second, fake transformation on top.
+            consume(event);
             if (event.repeat) return;
-
-            var nativeCurrent = state.activeNativeForm || nativeFormForChar(state.lastCharId);
-            if (state.pendingAlien || state.transitioning) return;
-            if (state.activeAlien || nativeCurrent) {
-                revertToBen();
-                return;
-            }
-
-            openSelector();
-            return;
-        }
-
-        if (event.repeat && event.code !== "ArrowLeft" && event.code !== "ArrowRight") return;
-
-        if (state.selectorOpen) {
-            if (event.code === "Escape") {
-                consumeEvent(event);
-                closeSelector();
-                return;
-            }
-            if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
-                consumeEvent(event);
-                var direction = event.code === "ArrowLeft" ? -1 : 1;
-                advanceSelection(direction);
-                return;
-            }
-            if (event.code === "Space" || event.code === "Enter") {
-                consumeEvent(event);
-                commitSelection();
-                return;
-            }
-            if (/^Arrow/.test(event.code)) consumeEvent(event);
-            return;
-        }
-
-        if (state.activeAlien && event.code === "Space" && canUseExpansion()) {
-            consumeEvent(event);
-            performAttack();
-            return;
+            schedule(async () => {
+                if (!now || dial || !now.canTransform) return;
+                if (now.form === "CHAR_BEN") await holdDial();
+                else await revertToBen();
+            });
+        } else if (dial) {
+            consume(event);
+            if (event.code === "Escape") schedule(() => dial && cancelDial());
+            const step = { ArrowLeft: -1, ArrowRight: 1 }[event.code];
+            if (step) schedule(() => dial && dial.nextAt !== null && showOnDial(step));
+        } else if (event.code === "Space" && active && now.playing) {
+            consume(event);
+            if (event.repeat) return;
+            schedule(async () => {
+                if (active && !leaving && now.playing && !now.busy && now.frame >= attackReadyAt) {
+                    await startAttack();
+                }
+            });
         }
     }
 
     function onKeyUp(event) {
-        if (state.swallowXUntilKeyUp && event.code === "KeyX") {
-            consumeEvent(event);
-            if (state.selectorOpen) commitSelection();
-            state.swallowXUntilKeyUp = false;
-        }
+        if (event.code !== "KeyX") return;
+        consume(event);
+        schedule(() => dial && releaseDial());
     }
 
-    async function loadDefinitions() {
-        var response = await fetch(CONFIG_URL, { credentials: "same-origin" });
-        if (!response.ok) throw new Error("Alien configuration failed to load");
-        var data = await response.json();
-        if (!data || !Array.isArray(data.aliens) || !data.aliens.length) {
-            throw new Error("Alien configuration is invalid");
+    // --- Start -------------------------------------------------------------
+
+    async function stageReady() {
+        while (directorFrame() < TITLE_FRAME) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        return data.aliens;
     }
 
     async function boot() {
-        try {
-            state.definitions = await loadDefinitions();
-            state.roster = buildRoster(state.definitions);
-            if (state.stopped) return;
-            buildUi();
-            global.addEventListener("keydown", onKeyDown, true);
-            global.addEventListener("keyup", onKeyUp, true);
-            while (!state.stopped && !vmReady()) await delay(100);
-            if (state.stopped) return;
-            ensureRenderer();
-            pollState();
-        } catch (error) {
-            console.warn("[Alien Force] Extension disabled:", error);
+        const response = await fetch("assets/aliens/alien-force.json");
+        if (!response.ok) throw new Error(`Alien definitions: HTTP ${response.status}`);
+        const { aliens } = await response.json();
+        await stageReady();
+        effects = new window.AlienEffects(document.querySelector("#stage_canvas_container"));
+
+        const custom = [];
+        for (const definition of aliens) custom.push(await loadAlien(definition));
+        while (!inGameplay()) await new Promise((resolve) => setTimeout(resolve, 100));
+
+        // Custom forms follow their carrier on the dial.
+        for (const [index, symbol] of NATIVE_FORMS.entries()) {
+            const slot = index + 1;
+            const nativeArt = await nativeDialArt(slot);
+            roster.push({ symbol, slot, art: nativeArt, nativeArt });
+            for (const alien of custom) {
+                if (alien.slot === slot) roster.push({ ...alien, nativeArt, custom: true });
+            }
         }
+
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("keyup", onKeyUp, true);
+        window.addEventListener("blur", () => schedule(() => dial && cancelDial()));
+        tick();
     }
 
-    async function stop() {
-        if (state.stopped) return;
-        state.stopped = true;
-        ++state.generation;
-        state.transitioning = true;
-        state.activeAlien = null;
-        state.activeNativeForm = null;
-        state.pendingAlien = null;
-        state.selectorOpen = false;
-        cancelNativeWatch();
-        clearRotationTimer();
-        clearTimers();
-        global.removeEventListener("keydown", onKeyDown, true);
-        global.removeEventListener("keyup", onKeyUp, true);
-        if (state.ui && state.ui.toastTimer) clearTimeout(state.ui.toastTimer);
-        var restored = await setNativeSpriteVisible(true);
-        if (restored && state.renderer) state.renderer.destroy();
-        if (state.ui && state.ui.root.parentNode) state.ui.root.parentNode.removeChild(state.ui.root);
-        await thawEnemies();
-    }
-
-    global.Ben10AlienForce = {
-        open: openSelector,
-        close: closeSelector,
-        select: function (id) {
-            var definition = state.definitions.find(function (alien) { return alien.id === id; });
-            return definition ? transformTo(definition) : Promise.resolve(false);
-        },
-        attack: performAttack,
-        deactivate: revertToBen,
-        getState: function () {
-            return {
-                ready: state.ready,
-                selectorOpen: state.selectorOpen,
-                selectedIndex: state.selectedIndex,
-                activeAlien: state.activeAlien ? state.activeAlien.id : null,
-                activeNativeForm: state.activeNativeForm ? state.activeNativeForm.id : null,
-                pendingAlien: state.pendingAlien ? state.pendingAlien.id : null,
-                pose: state.lastPose ? Object.assign({}, state.lastPose) : null
-            };
-        },
-        stop: stop
+    window.Ben10AlienForce = {
+        inGameplay,
+        getState: () => ({
+            ready: Boolean(now),
+            selecting: Boolean(dial),
+            dialForm: dial ? roster[dial.index].id || roster[dial.index].symbol : null,
+            active: active ? active.id : null,
+            leaving,
+            attacking: Boolean(attack)
+        })
     };
 
-    if (global.document.readyState === "loading") {
-        global.document.addEventListener("DOMContentLoaded", boot, { once: true });
-    } else {
-        boot();
-    }
-})(window);
+    boot().catch((error) => console.error("[Omnitrix] could not start:", error));
+})();

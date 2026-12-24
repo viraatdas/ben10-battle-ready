@@ -35,149 +35,52 @@
     <link rel="preload" as="fetch" href="game/emp23.cct" crossorigin>
     <link rel="preload" as="fetch" href="game/emp24.cct" crossorigin>
     <link rel="stylesheet" href="css/style.css">
-    <link rel="stylesheet" href="css/alien-force.css">
 </head>
 <body>
-    <div id="game-container">
+    <main id="game-container">
         <!-- data-src keeps the browser from invoking its removed native
              plug-in path; DirPlayer recognizes the MIME type and consumes
-             data-src when it replaces this element at DOMContentLoaded. -->
+             data-src when it replaces this element at DOMContentLoaded.
+             swStretchStyle must stay "none": the other styles change the
+             stage rect the game's camera is built on. CSS scales instead. -->
         <embed
-            id="game"
             data-src="game/game.dcr"
             type="application/x-director"
-            bgcolor="#000000"
+            width="100%"
+            height="100%"
             swStretchStyle="none"
             data-sw-_runMode="Plugin"
             data-sw-_moviePath="game/"
         >
+        <div id="loading" role="status">
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+                <circle class="track" cx="32" cy="32" r="28"/>
+                <circle class="sweep" cx="32" cy="32" r="28"/>
+            </svg>
+            Loading
+        </div>
+    </main>
+
+    <div id="touch-controls">
+        <div id="touch-pad">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+                <path d="M50 8l10 13H40zM50 92l10-13H40zM8 50l13-10v20zM92 50L79 40v20z"/>
+            </svg>
+        </div>
+        <div id="touch-buttons">
+            <button type="button" tabindex="-1" data-key="x" data-code="KeyX" data-key-code="88" aria-label="Transform (hold)">
+                <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10a22 22 0 0 1 20 13l5-3 1 19-16-10 5-3a16 16 0 0 0-29-1l-6-3a22 22 0 0 1 20-12zM32 54a22 22 0 0 1-20-13l-5 3-1-19 16 10-5 3a16 16 0 0 0 29 1l6 3a22 22 0 0 1-20 12z"/></svg>
+            </button>
+            <button type="button" tabindex="-1" data-key=" " data-code="Space" data-key-code="32" aria-label="Attack">
+                <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6l6 15 15-7-7 15 15 6-15 6 7 15-15-7-6 15-6-15-15 7 7-15L3 35l15-6-7-15 15 7z"/></svg>
+            </button>
+        </div>
     </div>
 
-    <!-- The standalone SWF is a legacy tracker. The embedded mission Flash
-         member is replaced with a native bitmap below, so Ruffle is not
-         needed during boot. -->
-    <script src="dirplayer-polyfill.js" data-disable-flash></script>
-    <script src="js/alien-force-renderer.js"></script>
+    <script src="js/emulator-fixes.js"></script>
+    <script src="dirplayer-polyfill.js"></script>
+    <script src="js/alien-effects.js"></script>
     <script src="js/alien-force-extension.js"></script>
-    <script>
-        // Window-level ESC fallback: the polyfill's React onKeyDown only fires
-        // when the game container has focus, which is easy to lose (clicking
-        // outside the canvas, opening DevTools, etc).
-        window.addEventListener("keydown", function (e) {
-            if (e.key !== "Escape" && e.keyCode !== 27) return;
-            if (window.Ben10AlienForce &&
-                    window.Ben10AlienForce.getState().selectorOpen) return;
-            var fn = window.__vm && window.__vm.force_exit_mission;
-            if (typeof fn !== "function") return;
-            e.preventDefault();
-            try { fn(); } catch (_) {}
-        }, true);
-
-        // The mission preview is an embedded Flash member that DirPlayer
-        // currently paints as an opaque white rectangle. Repair the popup
-        // through the safe MCP expression bridge: hide the broken intro
-        // filmloop, keep the native controls visible, and use each alien's
-        // original ready bitmap as the preview.
-        (function () {
-            var PREVIEW_MEMBERS = [
-                null,
-                "wildmutt_R_ready",
-                "fourarms_R_ready",
-                "heatblast_ready",
-                "xlr8_ready",
-                "ghostfreak_R_ready_1",
-                "ripjaw_R_ready",
-                "stinkfly_ready_1",
-                "graymatter_ready",
-                "diamondhead_R_ready",
-                "upgrade_ready"
-            ];
-            var activePopupID = 0;
-            var repairGeneration = 0;
-
-            async function evalLingo(expression) {
-                if (typeof window.__ben10EvalLingo === "function") {
-                    return window.__ben10EvalLingo(expression);
-                }
-                var vm = window.__vm;
-                if (!vm || typeof vm.mcp_eval_lingo !== "function") return;
-                try { await vm.mcp_eval_lingo(expression); } catch (_) {}
-            }
-
-            async function repairPopup(id, generation) {
-                var preview = PREVIEW_MEMBERS[id];
-                if (!preview || generation !== repairGeneration) return;
-
-                await evalLingo("game.popup.screenOverlay.visSprite.visible = 0");
-                if (generation !== repairGeneration) return;
-                await evalLingo("game.popup.bgOverlay.visSprite.visible = 1");
-                await evalLingo("game.popup.animOverlay.visSprite.visible = 1");
-                await evalLingo("game.popup.startButton.visSprite.visible = 1");
-                await evalLingo("game.popup.cancelButton.visSprite.visible = 1");
-                await evalLingo("game.popup.buttonBracket.visSprite.visible = 1");
-                await evalLingo(
-                    'game.popup.animOverlay.visSprite.member = member("' +
-                    preview + '")'
-                );
-            }
-
-            function scheduleRepair(id) {
-                var generation = ++repairGeneration;
-                repairPopup(id, generation);
-                setTimeout(function () { repairPopup(id, generation); }, 200);
-                setTimeout(function () { repairPopup(id, generation); }, 600);
-            }
-
-            function pollPopup() {
-                var vm = window.__vm;
-                if (!vm || typeof vm.get_popup_char_id !== "function") return;
-
-                var id = 0;
-                try { id = vm.get_popup_char_id(); } catch (_) {}
-                if (id > 0 && id < PREVIEW_MEMBERS.length) {
-                    if (id !== activePopupID) {
-                        activePopupID = id;
-                        scheduleRepair(id);
-                    }
-                } else if (activePopupID !== 0) {
-                    activePopupID = 0;
-                    repairGeneration++;
-                }
-            }
-
-            window.__repair_mission_popup = function () {
-                if (activePopupID > 0) scheduleRepair(activePopupID);
-            };
-            setInterval(pollPopup, 120);
-        })();
-
-        // The scene keeps a 200x200 "shadow_round" spotlight sprite in the
-        // channel right above the player, which reads as a big dark circle
-        // around Ben. It is drawn by the original Director scene, so it has
-        // to be hidden through Lingo rather than CSS. Levels reload sprites,
-        // so the strip re-runs periodically.
-        (function () {
-            var stripBusy = false;
-
-            async function strip() {
-                var evalLingo = window.__ben10EvalLingo;
-                if (typeof evalLingo !== "function") return;
-
-                var channel = Number(await evalLingo("game.player.visSprite.spriteNum"));
-                if (!Number.isFinite(channel) || channel <= 0) return;
-
-                var shadow = channel + 1;
-                var name = await evalLingo("string(sprite(" + shadow + ").member.name)");
-                if (name !== "shadow_round") return;
-                await evalLingo("sprite(" + shadow + ").visible = 0");
-            }
-
-            setInterval(function () {
-                if (stripBusy) return;
-                stripBusy = true;
-                strip().catch(function () {}).finally(function () { stripBusy = false; });
-            }, 600);
-        })();
-    </script>
+    <script src="js/shell.js"></script>
 </body>
 </html>

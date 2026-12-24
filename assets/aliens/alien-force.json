@@ -1,70 +1,849 @@
 {
-  "version": 1,
   "aliens": [
     {
       "id": "big-chill",
       "name": "Big Chill",
       "carrier": "#CHAR_GHOSTFREAK",
-      "carrierId": 5,
-      "sprite": "assets/aliens/big-chill.png",
-      "sheetWidth": 1717,
-      "sheetHeight": 916,
       "color": "#78ddff",
-      "targetHeight": 92,
+      "sprite": "assets/aliens/big-chill.webp",
       "hover": 3,
       "frames": {
-        "idle": { "x": 102, "y": 138, "width": 297, "height": 641 },
-        "walk": { "x": 578, "y": 161, "width": 377, "height": 606 },
-        "attack": { "x": 1068, "y": 182, "width": 587, "height": 602 }
+        "idle": [
+          {
+            "x": 2,
+            "y": 2,
+            "width": 50,
+            "height": 92
+          }
+        ],
+        "walk": [
+          {
+            "x": 54,
+            "y": 2,
+            "width": 54,
+            "height": 87
+          }
+        ],
+        "attack": [
+          {
+            "x": 110,
+            "y": 2,
+            "width": 122,
+            "height": 87
+          }
+        ],
+        "hit": [
+          {
+            "x": 54,
+            "y": 2,
+            "width": 54,
+            "height": 87
+          }
+        ],
+        "victory": [
+          {
+            "x": 110,
+            "y": 2,
+            "width": 122,
+            "height": 87
+          }
+        ],
+        "victoryFlash": [
+          {
+            "x": 0,
+            "y": 97,
+            "width": 122,
+            "height": 87
+          }
+        ],
+        "hitFlash": [
+          {
+            "x": 123,
+            "y": 97,
+            "width": 54,
+            "height": 87
+          }
+        ]
       },
       "attack": {
-        "type": "freeze",
+        "effect": "freeze",
+        "shape": "forward",
+        "range": 250,
+        "height": 50,
+        "damage": 25,
+        "push": 0,
+        "lift": 0,
+        "freezeFrames": 45,
         "cooldownMs": 1600,
-        "durationMs": 560
+        "durationMs": 560,
+        "sound": "b10_insect_goo"
+      },
+      "hud": {
+        "plate": {
+          "x": 0,
+          "y": 185,
+          "width": 96,
+          "height": 11
+        },
+        "large": {
+          "x": 97,
+          "y": 185,
+          "width": 81,
+          "height": 81
+        },
+        "grey": {
+          "x": 0,
+          "y": 267,
+          "width": 73,
+          "height": 73
+        },
+        "green": {
+          "x": 74,
+          "y": 267,
+          "width": 73,
+          "height": 73
+        },
+        "red": {
+          "x": 148,
+          "y": 267,
+          "width": 73,
+          "height": 73
+        }
       }
     },
     {
       "id": "humungousaur",
       "name": "Humungousaur",
       "carrier": "#CHAR_FOURARMS",
-      "carrierId": 2,
-      "sprite": "assets/aliens/humungousaur.png",
-      "sheetWidth": 2172,
-      "sheetHeight": 724,
       "color": "#d79a47",
-      "targetHeight": 128,
+      "sprite": "assets/aliens/humungousaur.webp",
       "hover": 0,
       "frames": {
-        "idle": { "x": 131, "y": 84, "width": 402, "height": 534 },
-        "walk": { "x": 761, "y": 81, "width": 597, "height": 534 },
-        "attack": { "x": 1423, "y": 251, "width": 673, "height": 401 }
+        "idle": [
+          {
+            "x": 2,
+            "y": 2,
+            "width": 112,
+            "height": 128
+          }
+        ],
+        "walk": [
+          {
+            "x": 116,
+            "y": 2,
+            "width": 172,
+            "height": 128
+          }
+        ],
+        "attack": [
+          {
+            "x": 290,
+            "y": 2,
+            "width": 166,
+            "height": 96
+          }
+        ],
+        "hit": [
+          {
+            "x": 116,
+            "y": 2,
+            "width": 172,
+            "height": 128
+          }
+        ],
+        "victory": [
+          {
+            "x": 290,
+            "y": 2,
+            "width": 166,
+            "height": 96
+          }
+        ],
+        "victoryFlash": [
+          {
+            "x": 0,
+            "y": 133,
+            "width": 166,
+            "height": 96
+          }
+        ],
+        "hitFlash": [
+          {
+            "x": 167,
+            "y": 133,
+            "width": 172,
+            "height": 128
+          }
+        ]
       },
       "attack": {
-        "type": "slam",
+        "effect": "slam",
+        "shape": "radius",
+        "range": 150,
+        "height": 90,
+        "damage": 35,
+        "push": 46,
+        "lift": -5,
+        "freezeFrames": 0,
         "cooldownMs": 1050,
-        "durationMs": 620
+        "durationMs": 620,
+        "sound": "b10_punch4"
+      },
+      "hud": {
+        "plate": {
+          "x": 340,
+          "y": 133,
+          "width": 96,
+          "height": 11
+        },
+        "large": {
+          "x": 0,
+          "y": 262,
+          "width": 81,
+          "height": 81
+        },
+        "grey": {
+          "x": 82,
+          "y": 262,
+          "width": 73,
+          "height": 73
+        },
+        "green": {
+          "x": 156,
+          "y": 262,
+          "width": 73,
+          "height": 73
+        },
+        "red": {
+          "x": 230,
+          "y": 262,
+          "width": 73,
+          "height": 73
+        }
       }
     },
     {
       "id": "echo-echo",
       "name": "Echo Echo",
       "carrier": "#CHAR_GRAYMATTER",
-      "carrierId": 8,
-      "sprite": "assets/aliens/echo-echo.png",
-      "sheetWidth": 1870,
-      "sheetHeight": 841,
       "color": "#b8ff79",
-      "targetHeight": 62,
+      "sprite": "assets/aliens/echo-echo.webp",
       "hover": 0,
       "frames": {
-        "idle": { "x": 144, "y": 101, "width": 305, "height": 613 },
-        "walk": { "x": 676, "y": 108, "width": 331, "height": 599 },
-        "attack": { "x": 1156, "y": 134, "width": 629, "height": 580 }
+        "idle": [
+          {
+            "x": 2,
+            "y": 2,
+            "width": 36,
+            "height": 62
+          }
+        ],
+        "walk": [
+          {
+            "x": 40,
+            "y": 2,
+            "width": 38,
+            "height": 61
+          }
+        ],
+        "attack": [
+          {
+            "x": 80,
+            "y": 2,
+            "width": 94,
+            "height": 59
+          }
+        ],
+        "hit": [
+          {
+            "x": 40,
+            "y": 2,
+            "width": 38,
+            "height": 61
+          }
+        ],
+        "victory": [
+          {
+            "x": 80,
+            "y": 2,
+            "width": 94,
+            "height": 59
+          }
+        ],
+        "victoryFlash": [
+          {
+            "x": 0,
+            "y": 67,
+            "width": 94,
+            "height": 59
+          }
+        ],
+        "hitFlash": [
+          {
+            "x": 95,
+            "y": 67,
+            "width": 38,
+            "height": 61
+          }
+        ]
       },
       "attack": {
-        "type": "sonic",
+        "effect": "sonic",
+        "shape": "forward",
+        "range": 220,
+        "height": 70,
+        "damage": 20,
+        "push": 20,
+        "lift": 0,
+        "freezeFrames": 8,
         "cooldownMs": 720,
-        "durationMs": 480
+        "durationMs": 480,
+        "sound": "b10_laser2"
+      },
+      "hud": {
+        "plate": {
+          "x": 0,
+          "y": 129,
+          "width": 96,
+          "height": 11
+        },
+        "large": {
+          "x": 0,
+          "y": 141,
+          "width": 81,
+          "height": 81
+        },
+        "grey": {
+          "x": 82,
+          "y": 141,
+          "width": 73,
+          "height": 73
+        },
+        "green": {
+          "x": 0,
+          "y": 223,
+          "width": 73,
+          "height": 73
+        },
+        "red": {
+          "x": 74,
+          "y": 223,
+          "width": 73,
+          "height": 73
+        }
+      }
+    },
+    {
+      "id": "foldwing",
+      "name": "Foldwing",
+      "carrier": "#CHAR_STINKFLY",
+      "color": "#ff7146",
+      "sprite": "assets/aliens/foldwing.webp",
+      "hover": 8,
+      "frames": {
+        "idle": [
+          {
+            "x": 2,
+            "y": 2,
+            "width": 120,
+            "height": 90
+          },
+          {
+            "x": 124,
+            "y": 2,
+            "width": 120,
+            "height": 90
+          },
+          {
+            "x": 246,
+            "y": 2,
+            "width": 120,
+            "height": 90
+          },
+          {
+            "x": 368,
+            "y": 2,
+            "width": 120,
+            "height": 90
+          }
+        ],
+        "walk": [
+          {
+            "x": 490,
+            "y": 2,
+            "width": 142,
+            "height": 105
+          },
+          {
+            "x": 2,
+            "y": 109,
+            "width": 142,
+            "height": 105
+          },
+          {
+            "x": 146,
+            "y": 109,
+            "width": 142,
+            "height": 105
+          },
+          {
+            "x": 290,
+            "y": 109,
+            "width": 142,
+            "height": 105
+          },
+          {
+            "x": 434,
+            "y": 109,
+            "width": 142,
+            "height": 105
+          },
+          {
+            "x": 2,
+            "y": 216,
+            "width": 142,
+            "height": 105
+          }
+        ],
+        "attack": [
+          {
+            "x": 146,
+            "y": 216,
+            "width": 136,
+            "height": 105
+          },
+          {
+            "x": 284,
+            "y": 216,
+            "width": 136,
+            "height": 105
+          },
+          {
+            "x": 422,
+            "y": 216,
+            "width": 136,
+            "height": 105
+          }
+        ],
+        "hit": [
+          {
+            "x": 2,
+            "y": 323,
+            "width": 116,
+            "height": 73
+          }
+        ],
+        "victory": [
+          {
+            "x": 120,
+            "y": 323,
+            "width": 92,
+            "height": 101
+          }
+        ],
+        "victoryFlash": [
+          {
+            "x": 0,
+            "y": 427,
+            "width": 92,
+            "height": 101
+          }
+        ],
+        "hitFlash": [
+          {
+            "x": 93,
+            "y": 427,
+            "width": 116,
+            "height": 73
+          }
+        ]
+      },
+      "attack": {
+        "effect": "gale",
+        "shape": "forward",
+        "range": 270,
+        "height": 60,
+        "damage": 20,
+        "push": 60,
+        "lift": 0,
+        "freezeFrames": 0,
+        "cooldownMs": 1100,
+        "durationMs": 520,
+        "sound": "miss_low"
+      },
+      "hud": {
+        "plate": {
+          "x": 210,
+          "y": 427,
+          "width": 96,
+          "height": 11
+        },
+        "large": {
+          "x": 307,
+          "y": 427,
+          "width": 81,
+          "height": 81
+        },
+        "grey": {
+          "x": 389,
+          "y": 427,
+          "width": 73,
+          "height": 73
+        },
+        "green": {
+          "x": 463,
+          "y": 427,
+          "width": 73,
+          "height": 73
+        },
+        "red": {
+          "x": 537,
+          "y": 427,
+          "width": 73,
+          "height": 73
+        }
+      }
+    },
+    {
+      "id": "whirligon",
+      "name": "Whirligon",
+      "carrier": "#CHAR_XLR8",
+      "color": "#ff5fa8",
+      "sprite": "assets/aliens/whirligon.webp",
+      "hover": 0,
+      "frames": {
+        "idle": [
+          {
+            "x": 2,
+            "y": 2,
+            "width": 112,
+            "height": 84
+          },
+          {
+            "x": 116,
+            "y": 2,
+            "width": 112,
+            "height": 84
+          },
+          {
+            "x": 230,
+            "y": 2,
+            "width": 112,
+            "height": 84
+          },
+          {
+            "x": 344,
+            "y": 2,
+            "width": 112,
+            "height": 84
+          }
+        ],
+        "walk": [
+          {
+            "x": 458,
+            "y": 2,
+            "width": 124,
+            "height": 83
+          },
+          {
+            "x": 2,
+            "y": 88,
+            "width": 124,
+            "height": 83
+          },
+          {
+            "x": 128,
+            "y": 88,
+            "width": 124,
+            "height": 83
+          },
+          {
+            "x": 254,
+            "y": 88,
+            "width": 124,
+            "height": 83
+          },
+          {
+            "x": 380,
+            "y": 88,
+            "width": 124,
+            "height": 83
+          },
+          {
+            "x": 506,
+            "y": 88,
+            "width": 124,
+            "height": 83
+          }
+        ],
+        "attack": [
+          {
+            "x": 2,
+            "y": 173,
+            "width": 176,
+            "height": 84
+          },
+          {
+            "x": 180,
+            "y": 173,
+            "width": 176,
+            "height": 84
+          },
+          {
+            "x": 358,
+            "y": 173,
+            "width": 176,
+            "height": 84
+          }
+        ],
+        "hit": [
+          {
+            "x": 2,
+            "y": 259,
+            "width": 108,
+            "height": 80
+          }
+        ],
+        "victory": [
+          {
+            "x": 112,
+            "y": 259,
+            "width": 120,
+            "height": 104
+          }
+        ],
+        "victoryFlash": [
+          {
+            "x": 0,
+            "y": 366,
+            "width": 120,
+            "height": 104
+          }
+        ],
+        "hitFlash": [
+          {
+            "x": 121,
+            "y": 366,
+            "width": 108,
+            "height": 80
+          }
+        ]
+      },
+      "attack": {
+        "effect": "spin",
+        "shape": "radius",
+        "range": 95,
+        "height": 60,
+        "damage": 18,
+        "push": 30,
+        "lift": -4,
+        "freezeFrames": 0,
+        "cooldownMs": 650,
+        "durationMs": 420,
+        "sound": "miss_med"
+      },
+      "hud": {
+        "plate": {
+          "x": 230,
+          "y": 366,
+          "width": 96,
+          "height": 11
+        },
+        "large": {
+          "x": 327,
+          "y": 366,
+          "width": 81,
+          "height": 81
+        },
+        "grey": {
+          "x": 409,
+          "y": 366,
+          "width": 73,
+          "height": 73
+        },
+        "green": {
+          "x": 483,
+          "y": 366,
+          "width": 73,
+          "height": 73
+        },
+        "red": {
+          "x": 557,
+          "y": 366,
+          "width": 73,
+          "height": 73
+        }
+      }
+    },
+    {
+      "id": "sporadrum",
+      "name": "Sporadrum",
+      "carrier": "#CHAR_DIAMONDHEAD",
+      "color": "#35ecd4",
+      "sprite": "assets/aliens/sporadrum.webp",
+      "hover": 0,
+      "frames": {
+        "idle": [
+          {
+            "x": 2,
+            "y": 2,
+            "width": 84,
+            "height": 100
+          },
+          {
+            "x": 88,
+            "y": 2,
+            "width": 84,
+            "height": 100
+          },
+          {
+            "x": 174,
+            "y": 2,
+            "width": 84,
+            "height": 100
+          },
+          {
+            "x": 260,
+            "y": 2,
+            "width": 84,
+            "height": 100
+          }
+        ],
+        "walk": [
+          {
+            "x": 346,
+            "y": 2,
+            "width": 90,
+            "height": 103
+          },
+          {
+            "x": 438,
+            "y": 2,
+            "width": 90,
+            "height": 103
+          },
+          {
+            "x": 530,
+            "y": 2,
+            "width": 90,
+            "height": 103
+          },
+          {
+            "x": 2,
+            "y": 107,
+            "width": 90,
+            "height": 103
+          },
+          {
+            "x": 94,
+            "y": 107,
+            "width": 90,
+            "height": 103
+          },
+          {
+            "x": 186,
+            "y": 107,
+            "width": 90,
+            "height": 103
+          }
+        ],
+        "attack": [
+          {
+            "x": 278,
+            "y": 107,
+            "width": 112,
+            "height": 105
+          },
+          {
+            "x": 392,
+            "y": 107,
+            "width": 112,
+            "height": 105
+          },
+          {
+            "x": 506,
+            "y": 107,
+            "width": 112,
+            "height": 105
+          }
+        ],
+        "hit": [
+          {
+            "x": 2,
+            "y": 214,
+            "width": 112,
+            "height": 91
+          }
+        ],
+        "victory": [
+          {
+            "x": 116,
+            "y": 214,
+            "width": 116,
+            "height": 102
+          }
+        ],
+        "victoryFlash": [
+          {
+            "x": 0,
+            "y": 319,
+            "width": 116,
+            "height": 102
+          }
+        ],
+        "hitFlash": [
+          {
+            "x": 117,
+            "y": 319,
+            "width": 112,
+            "height": 91
+          }
+        ]
+      },
+      "attack": {
+        "effect": "spores",
+        "shape": "radius",
+        "range": 170,
+        "height": 90,
+        "damage": 12,
+        "push": 0,
+        "lift": 0,
+        "freezeFrames": 70,
+        "cooldownMs": 1500,
+        "durationMs": 600,
+        "sound": "b10_punch1"
+      },
+      "hud": {
+        "plate": {
+          "x": 230,
+          "y": 319,
+          "width": 96,
+          "height": 11
+        },
+        "large": {
+          "x": 327,
+          "y": 319,
+          "width": 81,
+          "height": 81
+        },
+        "grey": {
+          "x": 409,
+          "y": 319,
+          "width": 73,
+          "height": 73
+        },
+        "green": {
+          "x": 483,
+          "y": 319,
+          "width": 73,
+          "height": 73
+        },
+        "red": {
+          "x": 0,
+          "y": 422,
+          "width": 73,
+          "height": 73
+        }
       }
     }
   ]

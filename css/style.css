@@ -5,39 +5,161 @@
 }
 
 html, body {
-    background: #000;
-    min-height: 100vh;
+    height: 100%;
     overflow: hidden;
-    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background: #000;
 }
 
 body {
-    display: flex;
-    justify-content: center;
-    align-items: center;
+    --margin: 10px;
+    --gutter: 0px;
+    display: grid;
+    place-items: center;
 }
 
+/* The largest 3:2 box that fits, in whole pixels so the canvas stays sharp. */
 #game-container {
     position: relative;
-    width: min(780px, 100vw, 162.5vh);
-    height: auto;
-    aspect-ratio: 13 / 8;
-    border: 3px solid #00d100;
-    border-radius: 4px;
-    box-shadow: 0 0 30px rgba(0, 209, 0, 0.3);
+    width: round(down, min(100vw - 2 * max(var(--margin), var(--gutter)), (100dvh - 2 * var(--margin)) * 1.5), 3px);
+    aspect-ratio: 3 / 2;
+    box-shadow: 0 0 0 2px #00d100, 0 0 30px rgba(0, 209, 0, 0.3);
     background: #000;
-    overflow: hidden;
 }
 
-#game-container > * {
+/* Browsers paint a "plugin not supported" box until DirPlayer replaces this. */
+#game-container > embed {
+    display: none;
+}
+
+/* DirPlayer sizes its stage inline at 600x400; stretch it and every wrapper to the box. */
+#game-container div:has(#stage_canvas_container),
+#stage_canvas_container,
+#stage_canvas_container > canvas {
+    display: block;
     width: 100% !important;
     height: 100% !important;
-    display: block;
 }
 
-@media (max-width: 800px) {
+#stage_canvas_container {
+    position: relative;
+}
+
+#stage_canvas_container > canvas {
+    image-rendering: pixelated !important;
+}
+
+#loading {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 14px;
+    color: #9be88f;
+    font: 600 13px/1 "Segoe UI", system-ui, sans-serif;
+    letter-spacing: 0.24em;
+    text-indent: 0.24em;
+    text-transform: uppercase;
+    pointer-events: none;
+}
+
+#loading svg {
+    width: 56px;
+}
+
+#loading circle {
+    fill: none;
+    stroke: #17c217;
+    stroke-width: 4;
+}
+
+#loading .track {
+    opacity: 0.22;
+}
+
+/* A transform animation keeps turning while the 12 MB player script blocks the main thread. */
+#loading .sweep {
+    stroke-dasharray: 44 132;
+    transform-origin: center;
+    animation: sweep 1.1s linear infinite;
+    will-change: transform;
+}
+
+@keyframes sweep {
+    to { transform: rotate(1turn); }
+}
+
+#touch-controls {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    body {
+        --margin: 0px;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+    }
+
     #game-container {
-        border: none;
-        border-radius: 0;
+        box-shadow: none;
+    }
+
+    #touch-controls {
+        display: contents;
+    }
+
+    #touch-pad,
+    #touch-buttons {
+        position: fixed;
+        bottom: 20px;
+        width: 104px;
+        fill: rgba(160, 255, 140, 0.75);
+    }
+
+    #touch-pad {
+        left: 4px;
+        height: 104px;
+    }
+
+    #touch-buttons {
+        right: 4px;
+        display: grid;
+        justify-items: center;
+        gap: 14px;
+    }
+
+    #touch-pad,
+    #touch-buttons button {
+        border: 2px solid rgba(23, 194, 23, 0.55);
+        border-radius: 50%;
+        background: rgba(10, 30, 10, 0.55);
+        touch-action: none;
+    }
+
+    #touch-buttons button {
+        width: 84px;
+        height: 84px;
+        padding: 20px;
+        fill: inherit;
+    }
+
+    #touch-buttons button:first-child {
+        width: 64px;
+        height: 64px;
+        padding: 15px;
+    }
+
+    #touch-controls .pressed {
+        background: rgba(23, 194, 23, 0.4);
+    }
+}
+
+/* Side gutters keep the controls off the stage. */
+@media (pointer: coarse) and (orientation: landscape) {
+    body {
+        --gutter: 112px;
     }
 }
