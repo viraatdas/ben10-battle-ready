@@ -19,18 +19,13 @@ Level 1 is the hub. Walk onto a mission hole, pick **ACCEPT** and press Space. E
 
 ## Extra aliens
 
-Six forms join the ten originals on the dial. Each one follows its carrier, the native form it borrows movement, health and collision from.
+Three forms join the ten originals on the dial. Each one follows its carrier, the native form it borrows movement, health and collision from.
 
 | Alien | Carrier | Attack (Space) |
 |---|---|---|
 | Big Chill | Ghostfreak | Freeze breath: damages and freezes enemies ahead |
 | Humungousaur | Four Arms | Ground slam: heavy damage and knockback all round |
 | Echo Echo | Gray Matter | Sonic cone: damage, push and a brief stun |
-| Foldwing | Stinkfly | Paper gale: long-range gust that throws enemies back |
-| Whirligon | XLR8 | Spin: fast hits all round |
-| Sporadrum | Diamondhead | Spore burst: wide, long stun |
-
-Foldwing, Whirligon and Sporadrum are original characters made for this project.
 
 ## How it works
 
