@@ -138,15 +138,48 @@
         await lingo(`g.points = ${points}`);
     }
 
+    // --- Sound -------------------------------------------------------------
+
+    const CHANNELS = 8;
+    const SOUND_STATE = Array.from({ length: CHANNELS }, (_, i) => `string(sound(${i + 1}).status) & `).join("") +
+        "string(audioMgr.channelEventIDs)";
+    const LOADING = "1";
+    let soundEvents = Array(CHANNELS).fill(0);
+
+    // Music takes longer than a frame to decode. The game's audio manager drops
+    // sounds that aren't playing on every frame, so it lost each track before it
+    // began, and could never fade it out or keep it from overlapping the next.
+    // The manager's step now runs from here instead, never while a sound loads.
+    async function takeOverSound() {
+        await lingo("(the actorList).deleteOne(audioMgr)");
+    }
+
+    // These calls run back to back: no game frame gets in between them.
+    async function stepSound() {
+        const state = await lingo(SOUND_STATE);
+        const events = JSON.parse(state.slice(CHANNELS));
+        for (const [i, event] of events.entries()) {
+            if (event === 0 || event === soundEvents[i]) continue;
+            // The emulator ignores this flag, so music stopped after one pass.
+            const loops = await lingo(`string(audioMgr.channelMembers[${i + 1}].loop)`) === "1";
+            if (loops) await lingo(`sound(${i + 1}).loopCount = 0`);
+        }
+        soundEvents = events;
+        if (!state.slice(0, CHANNELS).includes(LOADING)) await lingo("audioMgr.stepFrame()");
+    }
+
     // --- The loop ----------------------------------------------------------
 
     window.repairGame = async (vm) => {
         while (JSON.parse(vm.mcp_get_context()).current_frame < TITLE_FRAME) await nextFrame();
         await restoreSave();
+        await takeOverSound();
 
         let save = localStorage.getItem(GAME_SAVE);
         let popup = 0;
         for (;;) {
+            await stepSound();
+
             if (localStorage.getItem(GAME_SAVE) !== save) {
                 save = localStorage.getItem(GAME_SAVE);
                 await copySave();
