@@ -6,13 +6,14 @@
     const STAGE_HEIGHT = 400;
 
     const lingo = (expression) => window.__ben10EvalLingo(expression);
-    const nextFrame = () => new Promise(requestAnimationFrame);
 
+    // Waits through the player's download, so it uses a timer: asking for a frame
+    // each time would make the browser render all the way through it.
     async function until(probe) {
         for (;;) {
             const value = probe();
             if (value) return value;
-            await nextFrame();
+            await new Promise((resolve) => setTimeout(resolve, 50));
         }
     }
 

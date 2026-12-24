@@ -29,7 +29,7 @@ Three forms join the ten originals on the dial. Each one follows its carrier, th
 
 ## How it works
 
-1. `dirplayer-polyfill.js` (DirPlayer v0.5.1, WASM) finds the `<embed type="application/x-director">` in `index.html` and runs `game/game.dcr` with its cast libraries.
+1. `dirplayer-polyfill.js` (DirPlayer v0.5.1, with its WASM in `dirplayer-fc90fd57.wasm`) finds the `<embed type="application/x-director">` in `index.html` and runs `game/game.dcr` with its cast libraries.
 2. `js/alien-force-extension.js` adds the extra aliens. It loads each sprite sheet into real Director bitmaps, then swaps them into the carrier's animation lists. The game itself plays the dial, morph, timer, hits, deaths and depth sorting, so an extra alien transforms exactly like a native one.
 3. `js/alien-effects.js` draws the extra aliens' attack effects on a canvas over the stage.
 4. `js/emulator-fixes.js` repairs what the emulator gets wrong in this game. It raises the script limit that stopped the Stinkfly mission from loading, counts finished missions correctly, keeps saves readable, and fixes artwork such as shadows, fades and the READY/GO messages. It must load before the player.
